@@ -1204,6 +1204,7 @@ fn bind(lua: &Lua, eng: &Shared) -> Result<Table> {
     f!("_clock", |_e, _lua, (): ()| Ok(miniquad::date::now()));
     f!("ticks", |e, _lua, (): ()| Ok(e.tick));
     f!("quit", |e, _lua, (): ()| Ok(e.quit = true));
+    f!("seed", |e, _lua, (): ()| Ok(e.seed));
 
     // ---- range -----------------------------------------------------------
     // One line to the `--events` file, flushed. Scenes format JSON themselves;

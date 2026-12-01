@@ -257,6 +257,8 @@ pub struct Engine {
     pub scene: Option<PathBuf>,
     /// `--events`: one line per `engine.event(line)`, flushed as written.
     pub events: Option<std::io::BufWriter<std::fs::File>>,
+    /// `--seed`: the episode's number, for scenes to randomise from.
+    pub seed: u64,
     pub ents: Vec<Option<Entity>>,
     pub live: usize,
     pub lights: Vec<Option<Light>>,
@@ -391,6 +393,7 @@ impl Engine {
             root,
             scene: None,
             events: None,
+            seed: 0,
             ents: Vec::new(),
             live: 0,
             warm: WarmCache::new(),
