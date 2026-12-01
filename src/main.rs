@@ -43,6 +43,7 @@ struct Opts {
     headless: Option<u64>,
     screenshot: Option<String>,
     record: Option<String>,
+    events: Option<String>,
     frames: Option<u64>,
     ticks_per_frame: u32,
     size: (i32, i32),
@@ -78,6 +79,7 @@ fn parse_args() -> Result<Opts, String> {
         headless: None,
         screenshot: None,
         record: None,
+        events: None,
         frames: None,
         ticks_per_frame: 1,
         size: (1280, 720),
@@ -109,6 +111,7 @@ fn parse_args() -> Result<Opts, String> {
             "--headless" => o.headless = Some(val("--headless")?.parse().map_err(|_| "bad tick count")?),
             "--screenshot" => o.screenshot = Some(val("--screenshot")?),
             "--record" => o.record = Some(val("--record")?),
+            "--events" => o.events = Some(val("--events")?),
             "--frames" => o.frames = Some(val("--frames")?.parse().map_err(|_| "bad frame count")?),
             "--ticks-per-frame" => o.ticks_per_frame = val("--ticks-per-frame")?.parse().map_err(|_| "bad tick count")?,
             "--save-dir" => o.save_dir = Some(PathBuf::from(val("--save-dir")?)),
@@ -154,7 +157,7 @@ fn parse_args() -> Result<Opts, String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: auto [GAME_DIR] [--scene FILE] [--headless TICKS] [--screenshot OUT.ppm] [--record OUT.rgb] [--frames N] [--ticks-per-frame K] [--size WxH] [--save-dir DIR] [--fps N] [--fullscreen]"
+                    "usage: auto [GAME_DIR] [--scene FILE] [--headless TICKS] [--screenshot OUT.ppm] [--record OUT.rgb] [--events OUT.jsonl] [--frames N] [--ticks-per-frame K] [--size WxH] [--save-dir DIR] [--fps N] [--fullscreen]"
                 );
                 #[cfg(all(feature = "wgpu-postcard", not(target_arch = "wasm32")))]
                 {
@@ -435,10 +438,23 @@ fn load(eng: &Shared) -> Option<Script> {
     }
 }
 
-fn run_headless(root: PathBuf, ticks: u64, saves: save::Store, fullscreen: bool, scene: Option<PathBuf>) {
+/// `--events`: one JSON line per `engine.event(line)`, flushed as written.
+fn open_events(path: &Option<String>) -> Option<std::io::BufWriter<std::fs::File>> {
+    let p = path.as_ref()?;
+    match std::fs::File::create(p) {
+        Ok(file) => Some(std::io::BufWriter::new(file)),
+        Err(e) => {
+            eprintln!("events {p}: {e}");
+            None
+        }
+    }
+}
+
+fn run_headless(root: PathBuf, ticks: u64, saves: save::Store, fullscreen: bool, scene: Option<PathBuf>, events: Option<String>) {
     let mixer = Arc::new(Mutex::new(audio::Mixer::default()));
     let eng: Shared = Rc::new(RefCell::new(Engine::new(root, mixer.clone())));
     eng.borrow_mut().scene = scene.clone();
+    eng.borrow_mut().events = open_events(&events);
     eng.borrow_mut().saves = saves;
     eng.borrow_mut().fullscreen = fullscreen;
     eng.borrow_mut().headless = true;
@@ -477,13 +493,14 @@ fn run_headless(root: PathBuf, ticks: u64, saves: save::Store, fullscreen: bool,
         // save, then everything starts afresh, saves kept.
         if std::mem::take(&mut eng.borrow_mut().reload) {
             s.emit(&eng, "quit", ());
-            let (root, saves, fullscreen, scene) = {
+            let (root, saves, fullscreen, scene, events) = {
                 let mut e = eng.borrow_mut();
-                (e.root.clone(), std::mem::take(&mut e.saves), e.fullscreen, e.scene.clone())
+                (e.root.clone(), std::mem::take(&mut e.saves), e.fullscreen, e.scene.clone(), e.events.take())
             };
             drop(script.take()); // the old Lua state goes before the new one is built
             *eng.borrow_mut() = Engine::new(root, mixer.clone());
             eng.borrow_mut().scene = scene;
+            eng.borrow_mut().events = events;
             eng.borrow_mut().saves = saves;
             eng.borrow_mut().fullscreen = fullscreen;
             script = load(&eng);
@@ -572,14 +589,15 @@ impl App {
             s.emit(&self.eng, "quit", ());
         }
         self.failed.set(self.failed.get() || self.eng.borrow().error.is_some());
-        let (root, screen, mixer, saves, fullscreen, scene) = {
+        let (root, screen, mixer, saves, fullscreen, scene, events) = {
             let mut e = self.eng.borrow_mut();
-            (e.root.clone(), e.screen, e.mixer.clone(), std::mem::take(&mut e.saves), e.fullscreen, e.scene.clone())
+            (e.root.clone(), e.screen, e.mixer.clone(), std::mem::take(&mut e.saves), e.fullscreen, e.scene.clone(), e.events.take())
         };
         // Drop the old Lua state before building the new one.
         self.script = None;
         *self.eng.borrow_mut() = Engine::new(root, mixer);
         self.eng.borrow_mut().scene = scene;
+        self.eng.borrow_mut().events = events;
         self.eng.borrow_mut().uploader = Some(uploader(&self.gfx));
         self.eng.borrow_mut().screen = screen;
         self.eng.borrow_mut().saves = saves;
@@ -937,7 +955,7 @@ fn main() {
         return;
     }
     if let Some(ticks) = o.headless {
-        return run_headless(o.root, ticks, saves, o.fullscreen, o.scene);
+        return run_headless(o.root, ticks, saves, o.fullscreen, o.scene, o.events);
     }
     let conf = conf::Conf {
         window_title: "auto".into(),
@@ -949,8 +967,8 @@ fn main() {
         platform: conf::Platform { webgl_version: conf::WebGLVersion::WebGL2, ..Default::default() },
         ..Default::default()
     };
-    let (root, shot, record, frames, ticks_per_frame, fps, fullscreen, scene) =
-        (o.root, o.screenshot, o.record, o.frames, o.ticks_per_frame.max(1), o.fps, o.fullscreen, o.scene);
+    let (root, shot, record, events, frames, ticks_per_frame, fps, fullscreen, scene) =
+        (o.root, o.screenshot, o.record, o.events, o.frames, o.ticks_per_frame.max(1), o.fps, o.fullscreen, o.scene);
     // (A browser paces frames itself.)
     let target_frame = (shot.is_none() && frames.is_none() && fps > 0 && !cfg!(target_arch = "wasm32")).then(|| 1.0 / fps as f64);
     let failed = Rc::new(Cell::new(false));
@@ -960,6 +978,7 @@ fn main() {
         let out = audio::start(mixer.clone());
         let eng: Shared = Rc::new(RefCell::new(Engine::new(root.clone(), mixer)));
         eng.borrow_mut().scene = scene.clone();
+        eng.borrow_mut().events = open_events(&events);
         eng.borrow_mut().saves = saves;
         eng.borrow_mut().fullscreen = fullscreen;
         // The renderer first, so the city's meshes can go to the GPU as

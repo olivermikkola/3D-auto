@@ -1204,6 +1204,14 @@ fn bind(lua: &Lua, eng: &Shared) -> Result<Table> {
     f!("_clock", |_e, _lua, (): ()| Ok(miniquad::date::now()));
     f!("ticks", |e, _lua, (): ()| Ok(e.tick));
     f!("quit", |e, _lua, (): ()| Ok(e.quit = true));
+
+    // ---- range -----------------------------------------------------------
+    // One line to the `--events` file, flushed. Scenes format JSON themselves;
+    // the engine only writes the line.
+    f!("event", |e, _lua, line: String| {
+        e.event(&line);
+        Ok(())
+    });
     f!("reload", |e, _lua, (): ()| Ok(e.reload = true));
     f!("stats", |e, lua, (): ()| {
         let t = lua.create_table()?;

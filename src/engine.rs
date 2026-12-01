@@ -255,6 +255,8 @@ pub struct Engine {
     pub root: PathBuf,
     /// Run this Lua file instead of `root/main.lua` (a range scene).
     pub scene: Option<PathBuf>,
+    /// `--events`: one line per `engine.event(line)`, flushed as written.
+    pub events: Option<std::io::BufWriter<std::fs::File>>,
     pub ents: Vec<Option<Entity>>,
     pub live: usize,
     pub lights: Vec<Option<Light>>,
@@ -388,6 +390,7 @@ impl Engine {
         let mut e = Engine {
             root,
             scene: None,
+            events: None,
             ents: Vec::new(),
             live: 0,
             warm: WarmCache::new(),
@@ -575,6 +578,17 @@ impl Engine {
         match tag {
             Some(t) => self.tagged.get(t)?.iter().filter_map(|&i| near(i)).min_by(|a, b| a.1.total_cmp(&b.1)),
             None => (0..self.ents.len() as u32).filter_map(near).min_by(|a, b| a.1.total_cmp(&b.1)),
+        }
+    }
+
+    /// Append one line to the `--events` file and flush it, so a killed run
+    /// still has every line it wrote.
+    pub fn event(&mut self, line: &str) {
+        use std::io::Write;
+        if let Some(w) = &mut self.events
+            && writeln!(w, "{line}").is_ok()
+        {
+            let _ = w.flush();
         }
     }
 
