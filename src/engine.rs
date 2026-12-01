@@ -5,7 +5,7 @@ use crate::font;
 use crate::math::{Quat, Vec3, v3};
 use crate::mesh::{self, Mesh};
 use crate::physics::{self, Body, Broad, Contact, Terrain, WarmCache};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -259,6 +259,8 @@ pub struct Engine {
     pub events: Option<std::io::BufWriter<std::fs::File>>,
     /// `--seed`: the episode's number, for scenes to randomise from.
     pub seed: u64,
+    /// `--serve`: lines from stdin, for a scene to poll with `engine.poll()`.
+    pub commands: Option<std::sync::Arc<std::sync::Mutex<VecDeque<String>>>>,
     pub ents: Vec<Option<Entity>>,
     pub live: usize,
     pub lights: Vec<Option<Light>>,
@@ -394,6 +396,7 @@ impl Engine {
             scene: None,
             events: None,
             seed: 0,
+            commands: None,
             ents: Vec::new(),
             live: 0,
             warm: WarmCache::new(),
@@ -582,6 +585,11 @@ impl Engine {
             Some(t) => self.tagged.get(t)?.iter().filter_map(|&i| near(i)).min_by(|a, b| a.1.total_cmp(&b.1)),
             None => (0..self.ents.len() as u32).filter_map(near).min_by(|a, b| a.1.total_cmp(&b.1)),
         }
+    }
+
+    /// Pop one command line written by `--serve`'s stdin reader.
+    pub fn poll(&mut self) -> Option<String> {
+        self.commands.as_ref()?.lock().ok()?.pop_front()
     }
 
     /// Append one line to the `--events` file and flush it, so a killed run

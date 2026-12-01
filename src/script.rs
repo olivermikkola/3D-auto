@@ -1205,6 +1205,16 @@ fn bind(lua: &Lua, eng: &Shared) -> Result<Table> {
     f!("ticks", |e, _lua, (): ()| Ok(e.tick));
     f!("quit", |e, _lua, (): ()| Ok(e.quit = true));
     f!("seed", |e, _lua, (): ()| Ok(e.seed));
+    // One command line from --serve's stdin queue, or nil.
+    f!("poll", |e, _lua, (): ()| Ok(e.poll()));
+    // One line to stdout, flushed: the live protocol's observations.
+    f!("say", |_e, _lua, line: String| {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+        Ok(())
+    });
 
     // ---- range -----------------------------------------------------------
     // One line to the `--events` file, flushed. Scenes format JSON themselves;
