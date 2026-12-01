@@ -223,12 +223,18 @@ impl Script {
         let api = bind(&lua, eng)?;
         lua.globals().set("engine", api)?;
         lua.globals().set("__ROOT", root.to_string_lossy().replace('\\', "/"))?;
+        // Also as `ROOT`: the kernel consumes `__ROOT` into a local, so scenes
+        // and data files need a name that survives it.
+        lua.globals().set("ROOT", root.to_string_lossy().replace('\\', "/"))?;
         lua.globals().set("__PROFILE", profiling())?;
         lua.load(KERNEL).set_name("=kernel").exec()?;
         let pkg: Table = lua.globals().get("package")?;
         let r = root.display();
         pkg.set("path", format!("{r}/?.lua;{r}/?/init.lua"))?;
-        let main = root.join("main.lua");
+        let main = match eng.borrow().scene.clone() {
+            Some(path) => path,
+            None => root.join("main.lua"),
+        };
         let src = crate::vfs::read_to_string(&main).map_err(|e| mlua::Error::external(format!("{}: {e}", main.display())))?;
         lua.load(src).set_name("@main.lua").exec()?;
         let emit = lua.globals().get::<Table>("engine")?.get::<Function>("emit")?;

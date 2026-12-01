@@ -253,6 +253,8 @@ fn terrain_chunk(t: &Terrain, colors: Option<&[[f32; 3]]>, ci: usize, cj: usize,
 
 pub struct Engine {
     pub root: PathBuf,
+    /// Run this Lua file instead of `root/main.lua` (a range scene).
+    pub scene: Option<PathBuf>,
     pub ents: Vec<Option<Entity>>,
     pub live: usize,
     pub lights: Vec<Option<Light>>,
@@ -385,6 +387,7 @@ impl Engine {
         mixer.lock().unwrap().stop_all();
         let mut e = Engine {
             root,
+            scene: None,
             ents: Vec::new(),
             live: 0,
             warm: WarmCache::new(),
