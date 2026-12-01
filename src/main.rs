@@ -32,6 +32,7 @@ use engine::{Engine, TICK_HZ};
 use miniquad::{EventHandler, KeyCode, KeyMods, MouseButton, conf, window};
 use script::{Script, Shared};
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,7 @@ struct Opts {
     record: Option<String>,
     events: Option<String>,
     seed: u64,
+    serve: bool,
     frames: Option<u64>,
     ticks_per_frame: u32,
     size: (i32, i32),
@@ -82,6 +84,7 @@ fn parse_args() -> Result<Opts, String> {
         record: None,
         events: None,
         seed: 0,
+        serve: false,
         frames: None,
         ticks_per_frame: 1,
         size: (1280, 720),
@@ -115,6 +118,7 @@ fn parse_args() -> Result<Opts, String> {
             "--record" => o.record = Some(val("--record")?),
             "--events" => o.events = Some(val("--events")?),
             "--seed" => o.seed = val("--seed")?.parse().map_err(|_| "bad seed")?,
+            "--serve" => o.serve = true,
             "--frames" => o.frames = Some(val("--frames")?.parse().map_err(|_| "bad frame count")?),
             "--ticks-per-frame" => o.ticks_per_frame = val("--ticks-per-frame")?.parse().map_err(|_| "bad tick count")?,
             "--save-dir" => o.save_dir = Some(PathBuf::from(val("--save-dir")?)),
@@ -160,7 +164,7 @@ fn parse_args() -> Result<Opts, String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: auto [GAME_DIR] [--scene FILE] [--seed N] [--headless TICKS] [--screenshot OUT.ppm] [--record OUT.rgb] [--events OUT.jsonl] [--frames N] [--ticks-per-frame K] [--size WxH] [--save-dir DIR] [--fps N] [--fullscreen]"
+                    "usage: auto [GAME_DIR] [--scene FILE] [--seed N] [--serve] [--headless TICKS] [--screenshot OUT.ppm] [--record OUT.rgb] [--events OUT.jsonl] [--frames N] [--ticks-per-frame K] [--size WxH] [--save-dir DIR] [--fps N] [--fullscreen]"
                 );
                 #[cfg(all(feature = "wgpu-postcard", not(target_arch = "wasm32")))]
                 {
@@ -453,12 +457,30 @@ fn open_events(path: &Option<String>) -> Option<std::io::BufWriter<std::fs::File
     }
 }
 
-fn run_headless(root: PathBuf, ticks: u64, saves: save::Store, fullscreen: bool, scene: Option<PathBuf>, events: Option<String>, seed: u64) {
+/// `--serve`: a thread reads stdin lines into this queue; scenes poll it.
+fn command_queue() -> Arc<Mutex<VecDeque<String>>> {
+    let queue = Arc::new(Mutex::new(VecDeque::new()));
+    let sink = queue.clone();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Ok(mut q) = sink.lock() {
+                q.push_back(line);
+            }
+        }
+    });
+    queue
+}
+
+fn run_headless(root: PathBuf, ticks: u64, saves: save::Store, fullscreen: bool, scene: Option<PathBuf>, events: Option<String>, seed: u64, serve: bool) {
     let mixer = Arc::new(Mutex::new(audio::Mixer::default()));
     let eng: Shared = Rc::new(RefCell::new(Engine::new(root, mixer.clone())));
     eng.borrow_mut().scene = scene.clone();
     eng.borrow_mut().events = open_events(&events);
     eng.borrow_mut().seed = seed;
+    if serve {
+        eng.borrow_mut().commands = Some(command_queue());
+    }
     eng.borrow_mut().saves = saves;
     eng.borrow_mut().fullscreen = fullscreen;
     eng.borrow_mut().headless = true;
@@ -497,15 +519,16 @@ fn run_headless(root: PathBuf, ticks: u64, saves: save::Store, fullscreen: bool,
         // save, then everything starts afresh, saves kept.
         if std::mem::take(&mut eng.borrow_mut().reload) {
             s.emit(&eng, "quit", ());
-            let (root, saves, fullscreen, scene, events, seed) = {
+            let (root, saves, fullscreen, scene, events, seed, commands) = {
                 let mut e = eng.borrow_mut();
-                (e.root.clone(), std::mem::take(&mut e.saves), e.fullscreen, e.scene.clone(), e.events.take(), e.seed)
+                (e.root.clone(), std::mem::take(&mut e.saves), e.fullscreen, e.scene.clone(), e.events.take(), e.seed, e.commands.clone())
             };
             drop(script.take()); // the old Lua state goes before the new one is built
             *eng.borrow_mut() = Engine::new(root, mixer.clone());
             eng.borrow_mut().scene = scene;
             eng.borrow_mut().events = events;
             eng.borrow_mut().seed = seed;
+            eng.borrow_mut().commands = commands;
             eng.borrow_mut().saves = saves;
             eng.borrow_mut().fullscreen = fullscreen;
             script = load(&eng);
@@ -594,9 +617,9 @@ impl App {
             s.emit(&self.eng, "quit", ());
         }
         self.failed.set(self.failed.get() || self.eng.borrow().error.is_some());
-        let (root, screen, mixer, saves, fullscreen, scene, events, seed) = {
+        let (root, screen, mixer, saves, fullscreen, scene, events, seed, commands) = {
             let mut e = self.eng.borrow_mut();
-            (e.root.clone(), e.screen, e.mixer.clone(), std::mem::take(&mut e.saves), e.fullscreen, e.scene.clone(), e.events.take(), e.seed)
+            (e.root.clone(), e.screen, e.mixer.clone(), std::mem::take(&mut e.saves), e.fullscreen, e.scene.clone(), e.events.take(), e.seed, e.commands.clone())
         };
         // Drop the old Lua state before building the new one.
         self.script = None;
@@ -604,6 +627,7 @@ impl App {
         self.eng.borrow_mut().scene = scene;
         self.eng.borrow_mut().events = events;
         self.eng.borrow_mut().seed = seed;
+        self.eng.borrow_mut().commands = commands;
         self.eng.borrow_mut().uploader = Some(uploader(&self.gfx));
         self.eng.borrow_mut().screen = screen;
         self.eng.borrow_mut().saves = saves;
@@ -961,7 +985,7 @@ fn main() {
         return;
     }
     if let Some(ticks) = o.headless {
-        return run_headless(o.root, ticks, saves, o.fullscreen, o.scene, o.events, o.seed);
+        return run_headless(o.root, ticks, saves, o.fullscreen, o.scene, o.events, o.seed, o.serve);
     }
     let conf = conf::Conf {
         window_title: "auto".into(),
@@ -973,8 +997,8 @@ fn main() {
         platform: conf::Platform { webgl_version: conf::WebGLVersion::WebGL2, ..Default::default() },
         ..Default::default()
     };
-    let (root, shot, record, events, seed, frames, ticks_per_frame, fps, fullscreen, scene) =
-        (o.root, o.screenshot, o.record, o.events, o.seed, o.frames, o.ticks_per_frame.max(1), o.fps, o.fullscreen, o.scene);
+    let (root, shot, record, events, seed, serve, frames, ticks_per_frame, fps, fullscreen, scene) =
+        (o.root, o.screenshot, o.record, o.events, o.seed, o.serve, o.frames, o.ticks_per_frame.max(1), o.fps, o.fullscreen, o.scene);
     // (A browser paces frames itself.)
     let target_frame = (shot.is_none() && frames.is_none() && fps > 0 && !cfg!(target_arch = "wasm32")).then(|| 1.0 / fps as f64);
     let failed = Rc::new(Cell::new(false));
@@ -986,6 +1010,9 @@ fn main() {
         eng.borrow_mut().scene = scene.clone();
         eng.borrow_mut().events = open_events(&events);
         eng.borrow_mut().seed = seed;
+        if serve {
+            eng.borrow_mut().commands = Some(command_queue());
+        }
         eng.borrow_mut().saves = saves;
         eng.borrow_mut().fullscreen = fullscreen;
         // The renderer first, so the city's meshes can go to the GPU as
