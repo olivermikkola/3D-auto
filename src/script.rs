@@ -357,6 +357,7 @@ fn bind(lua: &Lua, eng: &Shared) -> Result<Table> {
         // Level of detail: drawn only between `near` and `far` metres away.
         ent.near = t.get::<Option<f32>>("near")?.unwrap_or(0.0);
         ent.far = t.get::<Option<f32>>("far")?.unwrap_or(0.0);
+        ent.instance = t.get::<Option<bool>>("instance")?.unwrap_or(false);
         if let Some(kind) = t.get::<Option<String>>("body")? {
             let k = match kind.as_str() {
                 "static" => Kind::Static,

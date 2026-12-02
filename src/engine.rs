@@ -96,6 +96,9 @@ pub struct Entity {
     pub steer: f32,
     /// A car braking or held on the brake: its tail lamps light (`set_car`).
     pub braking: bool,
+    /// A range actor: `--record-ids` draws it again into the silhouette plane
+    /// (no depth test), so a label's occlusion is measured, not raycast.
+    pub instance: bool,
 }
 
 impl Entity {
@@ -124,6 +127,7 @@ impl Entity {
             driven: 0.0,
             steer: 0.0,
             braking: false,
+            instance: false,
         }
     }
 }
