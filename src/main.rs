@@ -1,7 +1,7 @@
 //! auto: a minimal 3D sandbox kernel. The binary renders, simulates and
 //! forwards input; the game is whatever Lua scripts the data directory holds.
 //!
-//!   auto [GAME_DIR] [--headless TICKS] [--screenshot OUT.ppm] [--record OUT.rgb] [--frames N] [--size WxH] [--save-dir DIR]
+//!   auto [GAME_DIR] [--headless TICKS] [--screenshot OUT.ppm] [--record OUT.rgb] [--record-ids OUT.rgb] [--frames N] [--size WxH] [--save-dir DIR]
 
 mod audio;
 mod engine;
@@ -44,6 +44,7 @@ struct Opts {
     headless: Option<u64>,
     screenshot: Option<String>,
     record: Option<String>,
+    record_ids: Option<String>,
     events: Option<String>,
     seed: u64,
     serve: bool,
@@ -82,6 +83,7 @@ fn parse_args() -> Result<Opts, String> {
         headless: None,
         screenshot: None,
         record: None,
+        record_ids: None,
         events: None,
         seed: 0,
         serve: false,
@@ -116,6 +118,7 @@ fn parse_args() -> Result<Opts, String> {
             "--headless" => o.headless = Some(val("--headless")?.parse().map_err(|_| "bad tick count")?),
             "--screenshot" => o.screenshot = Some(val("--screenshot")?),
             "--record" => o.record = Some(val("--record")?),
+            "--record-ids" => o.record_ids = Some(val("--record-ids")?),
             "--events" => o.events = Some(val("--events")?),
             "--seed" => o.seed = val("--seed")?.parse().map_err(|_| "bad seed")?,
             "--serve" => o.serve = true,
@@ -164,7 +167,7 @@ fn parse_args() -> Result<Opts, String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: auto [GAME_DIR] [--scene FILE] [--seed N] [--serve] [--headless TICKS] [--screenshot OUT.ppm] [--record OUT.rgb] [--events OUT.jsonl] [--frames N] [--ticks-per-frame K] [--size WxH] [--save-dir DIR] [--fps N] [--fullscreen]"
+                    "usage: auto [GAME_DIR] [--scene FILE] [--seed N] [--serve] [--headless TICKS] [--screenshot OUT.ppm] [--record OUT.rgb] [--record-ids OUT.rgb] [--events OUT.jsonl] [--frames N] [--ticks-per-frame K] [--size WxH] [--save-dir DIR] [--fps N] [--fullscreen]"
                 );
                 #[cfg(all(feature = "wgpu-postcard", not(target_arch = "wasm32")))]
                 {
@@ -585,6 +588,8 @@ struct App {
     shot: Option<(String, u64)>,
     /// --record: every drawn frame appended here, raw RGB, top row first.
     record: Option<std::io::BufWriter<std::fs::File>>,
+    /// --record-ids: the same frames as per-pixel entity ids (RGB, 24-bit).
+    record_ids: Option<std::io::BufWriter<std::fs::File>>,
     quit_after: Option<u64>,
     ticks_per_frame: u32,
     closed: bool,
@@ -600,6 +605,10 @@ impl App {
     /// Tell scripts the game is closing (once), so they can save.
     fn close(&mut self) {
         if let Some(out) = &mut self.record {
+            use std::io::Write;
+            let _ = out.flush();
+        }
+        if let Some(out) = &mut self.record_ids {
             use std::io::Write;
             let _ = out.flush();
         }
@@ -732,6 +741,13 @@ impl EventHandler for App {
         // mesh sends it to this renderer.)
         let gfx_rc = self.gfx.clone();
         let mut gfx = gfx_rc.borrow_mut();
+        if let Some(out) = &mut self.record_ids {
+            use std::io::Write;
+            if let Err(e) = out.write_all(&gfx.read_instance_ids(&self.eng.borrow(), w as i32, h as i32)) {
+                eprintln!("record-ids failed: {e}");
+                self.record_ids = None;
+            }
+        }
         gfx.draw(&self.eng.borrow());
         self.profile.draw += now() - t;
         let uploaded = gfx.take_uploaded();
@@ -999,6 +1015,7 @@ fn main() {
     };
     let (root, shot, record, events, seed, serve, frames, ticks_per_frame, fps, fullscreen, scene) =
         (o.root, o.screenshot, o.record, o.events, o.seed, o.serve, o.frames, o.ticks_per_frame.max(1), o.fps, o.fullscreen, o.scene);
+    let record_ids = o.record_ids;
     // (A browser paces frames itself.)
     let target_frame = (shot.is_none() && frames.is_none() && fps > 0 && !cfg!(target_arch = "wasm32")).then(|| 1.0 / fps as f64);
     let failed = Rc::new(Cell::new(false));
@@ -1046,6 +1063,10 @@ fn main() {
             shot: shot.map(|p| (p, frames.unwrap_or(120))),
             record: record.map(|p| {
                 let f = std::fs::File::create(&p).unwrap_or_else(|e| panic!("--record {p}: {e}"));
+                std::io::BufWriter::with_capacity(1 << 20, f)
+            }),
+            record_ids: record_ids.map(|p| {
+                let f = std::fs::File::create(&p).unwrap_or_else(|e| panic!("--record-ids {p}: {e}"));
                 std::io::BufWriter::with_capacity(1 << 20, f)
             }),
             ticks_per_frame,

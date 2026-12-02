@@ -466,6 +466,21 @@ struct GpuMesh {
     rev: u32,
 }
 
+/// `--record-ids`: one id per pixel, drawn flat so a label can be checked
+/// against what the renderer actually shows (and an occluder is exact).
+const ID_VS: &str = r#"attribute vec3 in_pos;
+uniform mat4 mvp;
+void main() { gl_Position = mvp * vec4(in_pos, 1.0); }"#;
+
+const ID_FS: &str = r#"uniform vec4 color;
+void main() { gl_FragColor = vec4(color.rgb, 1.0); }"#;
+
+#[allow(dead_code)]
+struct IdUniform {
+    mvp: [f32; 16],
+    color: [f32; 4],
+}
+
 pub struct Renderer {
     ctx: Box<dyn RenderingBackend>,
     opaque: Pipeline,
@@ -479,6 +494,10 @@ pub struct Renderer {
     inst_bufs: Vec<(BufferId, usize)>,
     sky: Pipeline,
     hud: Pipeline,
+    /// Flat entity ids, for `--record-ids` (not part of a normal frame), and
+    /// the same for range actors only with the depth test off (silhouette).
+    ids: Pipeline,
+    silhouette: Pipeline,
     shadow_pass: RenderPass,
     shadow_tex: TextureId,
     sky_bind: Bindings,
@@ -779,6 +798,14 @@ impl Renderer {
             hud_sh,
             PipelineParams { color_blend: blend(), ..Default::default() },
         );
+        let ids_sh = shader(&mut ctx, ID_VS, ID_FS, &[("mvp", Mat4, 1), ("color", Float4, 1)], &[]);
+        let ids = ctx.new_pipeline(&[BufferLayout::default()], &attrs, ids_sh, PipelineParams { cull_face: CullFace::Back, ..base });
+        let silhouette = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &attrs,
+            ids_sh,
+            PipelineParams { depth_test: Comparison::Always, depth_write: false, cull_face: CullFace::Back, ..base },
+        );
         let ground_idx = ctx.new_texture_from_data_and_format(&[0], ground_tex(TextureFormat::Alpha, 1, 1));
         let ground_pal = ctx.new_texture_from_data_and_format(&[0; 4], ground_tex(TextureFormat::RGBA8, 1, 1));
         Renderer {
@@ -791,6 +818,8 @@ impl Renderer {
             inst_bufs: Vec::new(),
             sky,
             hud,
+            ids,
+            silhouette,
             shadow_pass,
             shadow_tex,
             sky_bind,
@@ -1205,6 +1234,78 @@ impl Renderer {
 
     pub fn commit(&mut self) {
         self.ctx.commit_frame();
+    }
+
+    /// `--record-ids`: two id planes per frame. The first is the normal depth
+    /// pass (what the camera actually sees); the second draws only entities
+    /// spawned with `instance = true`, depth test off (the full silhouette).
+    /// A label's occlusion is the pixels the first plane gives to someone else.
+    pub fn read_instance_ids(&mut self, eng: &Engine, w: i32, h: i32) -> Vec<u8> {
+        self.sync(eng);
+        let cam = &eng.camera;
+        let aspect = w as f32 / h.max(1) as f32;
+        let env = &eng.env;
+        let proj = Mat4::perspective(cam.fov, aspect, 0.25, env.fog_end + 50.0);
+        let vp = proj * Mat4::look_at(cam.eye, cam.target, Vec3::UP);
+        let ids = self.ids_plane(eng, w, h, &vp, false, self.ids);
+        let silhouette = self.ids_plane(eng, w, h, &vp, true, self.silhouette);
+        let mut out = ids;
+        out.extend_from_slice(&silhouette);
+        out
+    }
+
+    fn ids_plane(&mut self, eng: &Engine, w: i32, h: i32, vp: &Mat4, instances_only: bool, pipe: Pipeline) -> Vec<u8> {
+        let cam = &eng.camera;
+        let env = &eng.env;
+        let plane = eng.mesh_ids.get("plane").copied();
+        self.ctx.begin_default_pass(PassAction::Clear {
+            color: Some((0.0, 0.0, 0.0, 1.0)),
+            depth: Some(1.0),
+            stencil: None,
+        });
+        self.ctx.apply_pipeline(&pipe);
+        for (id, e) in eng.ents.iter().enumerate() {
+            let Some(e) = e else { continue };
+            let (Some(mi), true) = (e.mesh, e.visible && e.layer == eng.view_layer) else { continue };
+            if instances_only && !e.instance {
+                continue;
+            }
+            if Some(mi) == plane {
+                continue;
+            }
+            let Some(Some(g)) = self.meshes.get(mi) else { continue };
+            let (center, r) = world_bounds(g.center, g.radius, e.pos, e.rot, e.scale);
+            if !e.drawn_at((center - cam.eye).len()) || !sphere_visible(vp, cam.eye, center, r, env.fog_end) {
+                continue;
+            }
+            let model = Mat4::trs_q(e.pos, e.rot, e.scale);
+            let id = id as u32 + 1; // 0 stays "nothing"
+            let uniform = IdUniform {
+                mvp: (*vp * model).0,
+                color: [
+                    (id & 0xff) as f32 / 255.0,
+                    ((id >> 8) & 0xff) as f32 / 255.0,
+                    ((id >> 16) & 0xff) as f32 / 255.0,
+                    1.0,
+                ],
+            };
+            self.ctx.apply_bindings(&g.bind);
+            self.ctx.apply_uniforms(UniformsSource::table(&uniform));
+            self.ctx.draw(0, g.count, 1);
+        }
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        unsafe {
+            miniquad::gl::glReadPixels(0, 0, w, h, miniquad::gl::GL_RGBA, miniquad::gl::GL_UNSIGNED_BYTE, px.as_mut_ptr() as *mut _);
+        }
+        self.ctx.end_render_pass();
+        let mut out = Vec::with_capacity((w * h * 3) as usize);
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                out.extend_from_slice(&px[i..i + 3]);
+            }
+        }
+        out
     }
 
     /// Read the back buffer and write a binary PPM.
