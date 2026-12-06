@@ -475,6 +475,7 @@ fn command_queue() -> Arc<Mutex<VecDeque<String>>> {
     queue
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_headless(
     root: PathBuf,
     ticks: u64,
