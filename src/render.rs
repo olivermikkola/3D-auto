@@ -1258,11 +1258,7 @@ impl Renderer {
         let cam = &eng.camera;
         let env = &eng.env;
         let plane = eng.mesh_ids.get("plane").copied();
-        self.ctx.begin_default_pass(PassAction::Clear {
-            color: Some((0.0, 0.0, 0.0, 1.0)),
-            depth: Some(1.0),
-            stencil: None,
-        });
+        self.ctx.begin_default_pass(PassAction::Clear { color: Some((0.0, 0.0, 0.0, 1.0)), depth: Some(1.0), stencil: None });
         self.ctx.apply_pipeline(&pipe);
         for (id, e) in eng.ents.iter().enumerate() {
             let Some(e) = e else { continue };
@@ -1282,12 +1278,7 @@ impl Renderer {
             let id = id as u32 + 1; // 0 stays "nothing"
             let uniform = IdUniform {
                 mvp: (*vp * model).0,
-                color: [
-                    (id & 0xff) as f32 / 255.0,
-                    ((id >> 8) & 0xff) as f32 / 255.0,
-                    ((id >> 16) & 0xff) as f32 / 255.0,
-                    1.0,
-                ],
+                color: [(id & 0xff) as f32 / 255.0, ((id >> 8) & 0xff) as f32 / 255.0, ((id >> 16) & 0xff) as f32 / 255.0, 1.0],
             };
             self.ctx.apply_bindings(&g.bind);
             self.ctx.apply_uniforms(UniformsSource::table(&uniform));
