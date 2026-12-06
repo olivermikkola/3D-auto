@@ -475,7 +475,16 @@ fn command_queue() -> Arc<Mutex<VecDeque<String>>> {
     queue
 }
 
-fn run_headless(root: PathBuf, ticks: u64, saves: save::Store, fullscreen: bool, scene: Option<PathBuf>, events: Option<String>, seed: u64, serve: bool) {
+fn run_headless(
+    root: PathBuf,
+    ticks: u64,
+    saves: save::Store,
+    fullscreen: bool,
+    scene: Option<PathBuf>,
+    events: Option<String>,
+    seed: u64,
+    serve: bool,
+) {
     let mixer = Arc::new(Mutex::new(audio::Mixer::default()));
     let eng: Shared = Rc::new(RefCell::new(Engine::new(root, mixer.clone())));
     eng.borrow_mut().scene = scene.clone();
@@ -628,7 +637,17 @@ impl App {
         self.failed.set(self.failed.get() || self.eng.borrow().error.is_some());
         let (root, screen, mixer, saves, fullscreen, scene, events, seed, commands) = {
             let mut e = self.eng.borrow_mut();
-            (e.root.clone(), e.screen, e.mixer.clone(), std::mem::take(&mut e.saves), e.fullscreen, e.scene.clone(), e.events.take(), e.seed, e.commands.clone())
+            (
+                e.root.clone(),
+                e.screen,
+                e.mixer.clone(),
+                std::mem::take(&mut e.saves),
+                e.fullscreen,
+                e.scene.clone(),
+                e.events.take(),
+                e.seed,
+                e.commands.clone(),
+            )
         };
         // Drop the old Lua state before building the new one.
         self.script = None;
