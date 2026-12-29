@@ -1037,7 +1037,7 @@ fn main() {
         (o.root, o.screenshot, o.record, o.events, o.seed, o.serve, o.frames, o.ticks_per_frame.max(1), o.fps, o.fullscreen, o.scene);
     let record_ids = o.record_ids;
     // (A browser paces frames itself.)
-    let target_frame = (shot.is_none() && frames.is_none() && fps > 0 && !cfg!(target_arch = "wasm32")).then(|| 1.0 / fps as f64);
+    let target_frame = (shot.is_none() && frames.is_none() && fps > 0 && !cfg!(target_arch = "wasm32")).then_some(1.0 / fps as f64);
     let failed = Rc::new(Cell::new(false));
     let result = failed.clone();
     miniquad::start(conf, move || {
